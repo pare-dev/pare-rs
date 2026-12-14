@@ -1,0 +1,15 @@
+[package]
+name = "pare-rs"
+version = "0.0.1"
+edition = "2021"
+description = "Deterministic, zero-config structural hygiene for Rust."
+license = "MIT"
+repository = "https://github.com/pare-dev/pare-rs"
+homepage = "https://github.com/pare-dev/pare-spec"
+readme = "README.md"
+keywords = ["linter", "static-analysis", "ast", "hygiene", "ci"]
+categories = ["development-tools"]
+
+[[bin]]
+name = "pare-rs"
+path = "src/main.rs"
