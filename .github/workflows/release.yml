@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify tagged commit is on main
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          git fetch origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${{ github.sha }}" origin/main; then
+            echo "::error::Tag $TAG_NAME is not an ancestor of 'main'."
+            exit 1
+          fi
+
+      - name: Verify tag matches Cargo.toml version
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          ver = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          assert tag == ver, f"Tag {tag!r} != Cargo.toml version {ver!r}"
+          PY
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests and dry-run package
+        run: |
+          cargo test --locked
+          cargo publish --dry-run --locked
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          make_latest: true
+
+  publish-crates:
+    runs-on: ubuntu-latest
+    needs: release
+    permissions:
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Authenticate with crates.io via OIDC
+        uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish to crates.io
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
