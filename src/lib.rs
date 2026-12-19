@@ -13,6 +13,7 @@ pub use model::{
 use config::{discover_config, parse_config_str};
 use directives::rule_pattern_matches;
 use graph::{build_crate_graph, discover_crate_roots};
+use rules::coverage::check_coverage;
 use rules::dag::check_dag;
 use rules::dedup::check_dedup;
 use rules::hygiene::check_hygiene;
@@ -35,6 +36,7 @@ pub struct CheckOptions {
     pub format: OutputFormat,
     pub fail_on_warn: bool,
     pub config: Option<PathBuf>,
+    pub coverage: Option<PathBuf>,
     pub select: Vec<String>,
     pub ignore: Vec<String>,
     pub forbid_inline: bool,
@@ -48,6 +50,7 @@ impl Default for CheckOptions {
             format: OutputFormat::Text,
             fail_on_warn: false,
             config: None,
+            coverage: None,
             select: Vec::new(),
             ignore: Vec::new(),
             forbid_inline: false,
@@ -260,6 +263,16 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
     diagnostics.extend(check_dedup(&rust_files, &cfg, &opts.path));
     diagnostics.extend(check_hygiene(&rust_files, &cfg, &opts.path));
 
+    let cov_path = opts
+        .coverage
+        .clone()
+        .or_else(|| cfg.rules.coverage.path.as_ref().map(PathBuf::from));
+    if let Some(cov) = cov_path {
+        if opts.coverage.is_some() || cov.is_file() {
+            diagnostics.extend(check_coverage(&cov, &cfg, &opts.path)?);
+        }
+    }
+
     // Apply CLI --select / --ignore filters.
     if !opts.select.is_empty() {
         diagnostics.retain(|d| {
@@ -341,6 +354,14 @@ fn handle_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i3
                     return 2;
                 };
                 opts.config = Some(PathBuf::from(val));
+            }
+            "--coverage" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    let _ = writeln!(err, "error: --coverage requires a path");
+                    return 2;
+                };
+                opts.coverage = Some(PathBuf::from(val));
             }
             "--select" => {
                 i += 1;

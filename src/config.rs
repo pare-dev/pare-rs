@@ -147,6 +147,44 @@ impl Default for HygieneConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoverageConfig {
+    #[serde(rename = "project-floor", default = "default_error")]
+    pub project_floor: RuleLevel,
+    #[serde(rename = "file-floor", default = "default_warn")]
+    pub file_floor: RuleLevel,
+    #[serde(default)]
+    pub project_min: Option<f64>,
+    #[serde(default)]
+    pub line_floor: Option<f64>,
+    #[serde(default)]
+    pub branch_floor: Option<f64>,
+    #[serde(default)]
+    pub file_min: Option<f64>,
+    #[serde(default)]
+    pub groups: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub env: BTreeMap<String, toml::Value>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl Default for CoverageConfig {
+    fn default() -> Self {
+        Self {
+            project_floor: RuleLevel::Error,
+            file_floor: RuleLevel::Warn,
+            project_min: None,
+            line_floor: None,
+            branch_floor: None,
+            file_min: None,
+            groups: BTreeMap::new(),
+            env: BTreeMap::new(),
+            path: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RulesConfig {
     #[serde(default)]
@@ -156,7 +194,7 @@ pub struct RulesConfig {
     #[serde(default)]
     pub hygiene: HygieneConfig,
     #[serde(default)]
-    pub coverage: BTreeMap<String, toml::Value>,
+    pub coverage: CoverageConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
