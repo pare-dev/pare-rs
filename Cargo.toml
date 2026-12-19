@@ -1,6 +1,6 @@
 [package]
 name = "pare-rs"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 description = "Deterministic, zero-config structural hygiene for Rust."
 license = "MIT"
