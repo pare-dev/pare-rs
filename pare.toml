@@ -6,3 +6,8 @@ preset = "default"
 [governance]
 inline_config = "allow"
 require_suppression_reason = false
+
+[rules.coverage]
+project_min = 100.0
+line_floor = 100.0
+branch_floor = 100.0

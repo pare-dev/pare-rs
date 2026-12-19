@@ -1,11 +1,10 @@
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("pare-rs {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    println!(
-        "pare-rs {} (spec stub — see https://github.com/pare-dev/pare-spec)",
-        env!("CARGO_PKG_VERSION")
-    );
+use std::io;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args = std::env::args().skip(1);
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
+    let code = pare_rs::run_cli(args, &mut stdout, &mut stderr);
+    ExitCode::from(u8::try_from(code).unwrap_or(2))
 }
