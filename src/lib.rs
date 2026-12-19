@@ -14,6 +14,8 @@ use config::{discover_config, parse_config_str};
 use directives::rule_pattern_matches;
 use graph::{build_crate_graph, discover_crate_roots};
 use rules::dag::check_dag;
+use rules::dedup::check_dedup;
+use rules::hygiene::check_hygiene;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -247,12 +249,16 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
 
     let crate_roots = discover_crate_roots(&opts.path)
         .map_err(|e| format!("failed to walk {}: {e}", opts.path.display()))?;
+    let rust_files = discover_rust_files(&opts.path)
+        .map_err(|e| format!("failed to walk {}: {e}", opts.path.display()))?;
 
     let mut diagnostics = Vec::new();
     for root in crate_roots {
         let graph = build_crate_graph(&root)?;
         diagnostics.extend(check_dag(&graph, &cfg, &opts.path));
     }
+    diagnostics.extend(check_dedup(&rust_files, &cfg, &opts.path));
+    diagnostics.extend(check_hygiene(&rust_files, &cfg, &opts.path));
 
     // Apply CLI --select / --ignore filters.
     if !opts.select.is_empty() {

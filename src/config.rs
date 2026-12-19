@@ -96,14 +96,65 @@ impl Default for DagConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DedupConfig {
+    #[serde(rename = "exact-ast-clone", default = "default_error")]
+    pub exact_ast_clone: RuleLevel,
+    #[serde(default = "default_min_statements")]
+    pub min_statements: usize,
+    #[serde(default = "default_burst_threshold")]
+    pub burst_threshold: usize,
+}
+
+fn default_min_statements() -> usize {
+    8
+}
+
+fn default_burst_threshold() -> usize {
+    10
+}
+
+impl Default for DedupConfig {
+    fn default() -> Self {
+        Self {
+            exact_ast_clone: RuleLevel::Error,
+            min_statements: default_min_statements(),
+            burst_threshold: default_burst_threshold(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HygieneConfig {
+    #[serde(rename = "assertionless-test", default = "default_error")]
+    pub assertionless_test: RuleLevel,
+    #[serde(rename = "tautological-check", default = "default_error")]
+    pub tautological_check: RuleLevel,
+    #[serde(rename = "ad-hoc-bypass", default = "default_warn")]
+    pub ad_hoc_bypass: RuleLevel,
+    #[serde(default)]
+    pub extra_assert_calls: Vec<String>,
+}
+
+impl Default for HygieneConfig {
+    fn default() -> Self {
+        Self {
+            assertionless_test: RuleLevel::Error,
+            tautological_check: RuleLevel::Error,
+            ad_hoc_bypass: RuleLevel::Warn,
+            extra_assert_calls: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RulesConfig {
     #[serde(default)]
     pub dag: DagConfig,
     #[serde(default)]
-    pub dedup: BTreeMap<String, toml::Value>,
+    pub dedup: DedupConfig,
     #[serde(default)]
-    pub hygiene: BTreeMap<String, toml::Value>,
+    pub hygiene: HygieneConfig,
     #[serde(default)]
     pub coverage: BTreeMap<String, toml::Value>,
 }
