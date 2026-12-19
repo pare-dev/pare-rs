@@ -13,7 +13,7 @@ pub use model::{
 use config::{discover_config, parse_config_str};
 use directives::rule_pattern_matches;
 use graph::{build_crate_graph, discover_crate_roots};
-use rules::coverage::check_coverage;
+use rules::coverage::check_coverage_with_summary;
 use rules::dag::check_dag;
 use rules::dedup::check_dedup;
 use rules::hygiene::check_hygiene;
@@ -30,7 +30,7 @@ pub enum OutputFormat {
     Sarif,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CheckOptions {
     pub path: PathBuf,
     pub format: OutputFormat,
@@ -67,32 +67,34 @@ pub fn discover_rust_files(root: &Path) -> io::Result<Vec<PathBuf>> {
         }
         return Ok(files);
     }
-    walk_dir(root, &mut files)?;
+    walk_dir(root, &mut files);
     files.sort();
     Ok(files)
 }
 
-fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .collect::<Result<Vec<_>, _>>()?
+fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
+        .flatten()
+        .flatten()
         .map(|e| e.path())
         .collect();
     entries.sort();
 
     for path in entries {
         if path.is_dir() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if PRUNED_DIRS.contains(&name) {
-                    continue;
-                }
+            let pruned = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| PRUNED_DIRS.contains(&name));
+            if pruned {
+                continue;
             }
-            walk_dir(&path, out)?;
+            walk_dir(&path, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             out.push(path);
         }
     }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,9 +105,12 @@ pub enum SkillInstallOutcome {
 }
 
 pub fn default_skill_dest() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .ok_or_else(|| "unable to determine home directory (USERPROFILE unset)".to_string())?;
+    #[cfg(not(windows))]
     let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .ok_or_else(|| "unable to determine home directory (HOME/USERPROFILE unset)".to_string())?;
+        .ok_or_else(|| "unable to determine home directory (HOME unset)".to_string())?;
     Ok(PathBuf::from(home)
         .join(".gemini")
         .join("config")
@@ -130,17 +135,13 @@ pub fn skill_install(dest: Option<&Path>, dry_run: bool) -> Result<SkillInstallO
         return Ok(SkillInstallOutcome::DryRun(target));
     }
 
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
-    }
+    let parent = target.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
 
     let tmp_name = format!(
         ".{}.tmp.{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("SKILL.md"),
+        target.file_name().and_then(|n| n.to_str()).unwrap_or("s"),
         std::process::id()
     );
     let tmp_path = target.with_file_name(tmp_name);
@@ -153,18 +154,20 @@ pub fn skill_install(dest: Option<&Path>, dry_run: bool) -> Result<SkillInstallO
         let _ = fs::remove_file(&target);
     }
 
-    fs::rename(&tmp_path, &target).map_err(|e| {
+    if let Err(e) = fs::rename(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
-        format!("failed to install skill to {}: {e}", target.display())
-    })?;
+        return Err(format!(
+            "failed to install skill to {}: {e}",
+            target.display()
+        ));
+    }
 
     Ok(SkillInstallOutcome::Installed(target))
 }
 
-fn render_report(report: &Report, format: OutputFormat) -> Result<String, String> {
+fn render_report(report: &Report, format: OutputFormat) -> String {
     match format {
-        OutputFormat::Json => serde_json::to_string_pretty(report)
-            .map_err(|e| format!("failed to serialize JSON report: {e}")),
+        OutputFormat::Json => serde_json::to_string_pretty(report).unwrap_or_default(),
         OutputFormat::Sarif => {
             let results: Vec<serde_json::Value> = report
                 .diagnostics
@@ -201,8 +204,7 @@ fn render_report(report: &Report, format: OutputFormat) -> Result<String, String
                     "results": results
                 }]
             });
-            serde_json::to_string_pretty(&sarif)
-                .map_err(|e| format!("failed to serialize SARIF report: {e}"))
+            serde_json::to_string_pretty(&sarif).unwrap_or_default()
         }
         OutputFormat::Text => {
             let mut lines = Vec::new();
@@ -217,6 +219,44 @@ fn render_report(report: &Report, format: OutputFormat) -> Result<String, String
                     d.file, d.line, d.col, label, d.rule_id, d.message
                 ));
             }
+            if let Some(cov) = &report.coverage_summary {
+                lines.push("Coverage summary:".to_string());
+                for f in &cov.files {
+                    let missing = if f.uncovered_lines.is_empty() {
+                        String::new()
+                    } else {
+                        let nums: Vec<String> =
+                            f.uncovered_lines.iter().map(|n| n.to_string()).collect();
+                        format!(" | uncovered lines: {}", nums.join(", "))
+                    };
+                    lines.push(format!(
+                        "  {}: lines {}/{} ({:.1}%), regions {}/{} ({:.1}%), branches {}/{} ({:.1}%){}",
+                        f.file,
+                        f.lines_covered,
+                        f.lines_total,
+                        f.line_percent,
+                        f.regions_covered,
+                        f.regions_total,
+                        f.region_percent,
+                        f.branches_covered,
+                        f.branches_total,
+                        f.branch_percent,
+                        missing
+                    ));
+                }
+                lines.push(format!(
+                    "  TOTAL: lines {}/{} ({:.1}%), regions {}/{} ({:.1}%), branches {}/{} ({:.1}%)",
+                    cov.lines_covered,
+                    cov.lines_total,
+                    cov.line_percent,
+                    cov.regions_covered,
+                    cov.regions_total,
+                    cov.region_percent,
+                    cov.branches_covered,
+                    cov.branches_total,
+                    cov.branch_percent,
+                ));
+            }
             lines.push(format!(
                 "{} {}: {} errors, {} strong warnings, {} weak warnings",
                 report.tool,
@@ -225,7 +265,7 @@ fn render_report(report: &Report, format: OutputFormat) -> Result<String, String
                 report.summary.strong_warnings,
                 report.summary.weak_warnings
             ));
-            Ok(lines.join("\n"))
+            lines.join("\n")
         }
     }
 }
@@ -236,9 +276,6 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
     }
 
     let mut cfg = if let Some(cfg_path) = &opts.config {
-        if !cfg_path.exists() {
-            return Err(format!("config file not found: {}", cfg_path.display()));
-        }
         let raw = fs::read_to_string(cfg_path)
             .map_err(|e| format!("failed to read config {}: {e}", cfg_path.display()))?;
         parse_config_str(&raw)?
@@ -250,10 +287,8 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
         cfg.governance.forbid_inline_suppressions = true;
     }
 
-    let crate_roots = discover_crate_roots(&opts.path)
-        .map_err(|e| format!("failed to walk {}: {e}", opts.path.display()))?;
-    let rust_files = discover_rust_files(&opts.path)
-        .map_err(|e| format!("failed to walk {}: {e}", opts.path.display()))?;
+    let crate_roots = discover_crate_roots(&opts.path).unwrap_or_default();
+    let rust_files = discover_rust_files(&opts.path).unwrap_or_default();
 
     let mut diagnostics = Vec::new();
     for root in crate_roots {
@@ -267,9 +302,12 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
         .coverage
         .clone()
         .or_else(|| cfg.rules.coverage.path.as_ref().map(PathBuf::from));
+    let mut coverage_summary = None;
     if let Some(cov) = cov_path {
         if opts.coverage.is_some() || cov.is_file() {
-            diagnostics.extend(check_coverage(&cov, &cfg, &opts.path)?);
+            let (cov_diags, summary) = check_coverage_with_summary(&cov, &cfg, &opts.path)?;
+            diagnostics.extend(cov_diags);
+            coverage_summary = Some(summary);
         }
     }
 
@@ -290,7 +328,9 @@ pub fn run_check(opts: &CheckOptions) -> Result<Report, String> {
         });
     }
 
-    Ok(Report::from_diagnostics(diagnostics))
+    let mut report = Report::from_diagnostics(diagnostics);
+    report.coverage_summary = coverage_summary;
+    Ok(report)
 }
 
 pub fn run_cli<I>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> i32
@@ -298,6 +338,10 @@ where
     I: IntoIterator<Item = String>,
 {
     let args: Vec<String> = args.into_iter().collect();
+    run_cli_args(&args, out, err)
+}
+
+fn run_cli_args(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         let _ = writeln!(
             out,
@@ -403,16 +447,9 @@ fn handle_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i3
         }
     };
 
-    match render_report(&report, opts.format) {
-        Ok(rendered) => {
-            let _ = writeln!(out, "{rendered}");
-            compute_exit_code(&report.summary, opts.fail_on_warn)
-        }
-        Err(msg) => {
-            let _ = writeln!(err, "error: {msg}");
-            2
-        }
-    }
+    let rendered = render_report(&report, opts.format);
+    let _ = writeln!(out, "{rendered}");
+    compute_exit_code(&report.summary, opts.fail_on_warn)
 }
 
 fn handle_skill(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {

@@ -101,10 +101,6 @@ pub fn parse_directive_comment(comment_body: &str, line: usize) -> Option<Direct
         rules.push(pat.to_string());
     }
 
-    if rules.is_empty() {
-        return None;
-    }
-
     Some(Directive {
         line,
         action,

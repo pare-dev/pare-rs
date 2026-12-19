@@ -70,19 +70,22 @@ fn walk_for_crate_roots(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
         }
     }
 
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .collect::<Result<Vec<_>, _>>()?
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
+        .flatten()
+        .flatten()
         .map(|e| e.path())
         .collect();
     entries.sort();
 
     for path in entries {
         if path.is_dir() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if PRUNED_DIRS.contains(&name) {
-                    continue;
-                }
+            let pruned = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| PRUNED_DIRS.contains(&name));
+            if pruned {
+                continue;
             }
             walk_for_crate_roots(&path, out)?;
         }
@@ -290,9 +293,7 @@ fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<
             out.push(full);
         }
         UseTree::Glob(_) => {
-            if !prefix.is_empty() {
-                out.push(prefix.clone());
-            }
+            out.push(prefix.clone());
         }
         UseTree::Group(g) => {
             for item in &g.items {
@@ -330,14 +331,12 @@ fn resolve_use_to_module(
         _ => return None,
     };
 
-    // Walk from longest prefix to shortest to find the deepest known module.
-    while !resolved.is_empty() {
+    // Walk from longest prefix to shortest to find the deepest known module (always at least `crate`).
+    loop {
         let candidate = resolved.join("::");
         if modules.contains_key(&candidate) {
             return Some(candidate);
         }
         resolved.pop();
     }
-
-    None
 }

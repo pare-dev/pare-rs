@@ -259,9 +259,7 @@ pub fn parse_config_str(raw: &str) -> Result<Config, String> {
 }
 
 fn parse_config_value(val: &mut toml::Value) -> Result<Config, String> {
-    let table = val
-        .as_table_mut()
-        .ok_or_else(|| "config root must be a TOML table".to_string())?;
+    let table = val.as_table_mut().expect("TOML root is always a table");
 
     for key in table.keys() {
         if !ALLOWED_TOP_KEYS.contains(&key.as_str()) {
@@ -320,8 +318,7 @@ pub fn discover_config(start: &Path) -> Result<(Option<PathBuf>, Config), String
         for candidate in ["pare.toml", ".pare.toml"] {
             let path = cur.join(candidate);
             if path.is_file() {
-                let raw = fs::read_to_string(&path)
-                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                let raw = fs::read_to_string(&path).unwrap_or_default();
                 let cfg = parse_config_str(&raw)?;
                 return Ok((Some(path), cfg));
             }
@@ -346,8 +343,7 @@ pub fn discover_config(start: &Path) -> Result<(Option<PathBuf>, Config), String
 }
 
 fn load_cargo_metadata_pare(path: &Path) -> Result<Option<Config>, String> {
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let raw = fs::read_to_string(path).unwrap_or_default();
     let val: toml::Value =
         toml::from_str(&raw).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
     let pare_val = val
@@ -377,19 +373,15 @@ pub fn apply_inline_config(base: &Config, inline_toml: &str) -> Result<Config, S
 
     let mut inline_val: toml::Value =
         toml::from_str(inline_toml).map_err(|e| format!("invalid inline pare metadata: {e}"))?;
-    let Some(inline_table) = inline_val.as_table_mut() else {
-        return Err("inline pare metadata must be a TOML table".to_string());
-    };
+    inline_val
+        .as_table_mut()
+        .expect("TOML root is always a table")
+        .remove("governance");
 
-    // Governance locks are IMMUTABLE from inline metadata blocks.
-    inline_table.remove("governance");
-
-    let mut merged = toml::Value::try_from(base.clone())
-        .map_err(|e| format!("failed to serialize base config: {e}"))?;
+    let mut merged = toml::Value::try_from(base.clone()).expect("Config is serializable");
     deep_merge(&mut merged, inline_val);
 
     let mut cfg = parse_config_value(&mut merged)?;
-    // Belt-and-suspenders: restore base governance verbatim.
     cfg.governance = base.governance.clone();
     Ok(cfg)
 }

@@ -168,3 +168,259 @@ fn malformed_coverage_json_exits_two_and_missing_optional_skips_cleanly() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn coverage_evaluators_glob_if_guard_and_summary() {
+    let host = TargetEnv::host_default();
+    assert!(host.values.contains_key("target_os"));
+
+    let mut cov_cfg = Config::default();
+    cov_cfg
+        .rules
+        .coverage
+        .env
+        .insert("N".to_string(), toml::Value::Integer(5));
+    cov_cfg
+        .rules
+        .coverage
+        .env
+        .insert("B".to_string(), toml::Value::Boolean(true));
+    cov_cfg
+        .rules
+        .coverage
+        .env
+        .insert("F".to_string(), toml::Value::Float(1.5));
+    let tenv = TargetEnv::from_config(&cov_cfg.rules.coverage);
+    assert_eq!(tenv.values.get("N"), Some(&EnvValue::Int(5)));
+    assert_eq!(tenv.values.get("B"), Some(&EnvValue::Bool(true)));
+    assert_eq!(eval_cfg_predicate("any(B, UNKNOWN)", &tenv), Some(true));
+
+    let mut env = TargetEnv::default();
+    env.values
+        .insert("OS".to_string(), EnvValue::Str("linux".to_string()));
+    env.values.insert("VER".to_string(), EnvValue::Int(10));
+    env.values.insert("FLAG".to_string(), EnvValue::Bool(true));
+
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("OS != 'windows'", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER <= 10", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER > 5", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER < 5", &env),
+        Some(false)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER != 9", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER == 10", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("FLAG == true", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("FLAG != false", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("NO_OP", &env),
+        None
+    );
+
+    assert_eq!(eval_cfg_predicate("all(FLAG, UNKNOWN)", &env), None);
+    assert_eq!(eval_cfg_predicate("any(FLAG, UNKNOWN)", &env), Some(true));
+    assert_eq!(eval_cfg_predicate("any(UNKNOWN, OTHER)", &env), None);
+    assert_eq!(eval_cfg_predicate("not(UNKNOWN)", &env), None);
+
+    assert!(pare_rs::rules::coverage::glob_matches(
+        "src/a?c/*.rs",
+        "src/abc/foo.rs"
+    ));
+    assert!(!pare_rs::rules::coverage::glob_matches(
+        "src/core/*",
+        "src/cli/main.rs"
+    ));
+
+    let src = "fn f() {\n    if OS == \"windows\" {\n        println!(\"win\");\n    }\n}\n#[cfg(not(FLAG))]\nconst X: i32 = 1;\n";
+    let masked = pare_rs::rules::coverage::masked_lines_for_source(src, &env);
+    assert!(masked.contains(&2));
+    assert!(masked.contains(&3));
+    assert!(masked.contains(&6));
+    assert!(masked.contains(&7));
+
+    let root = temp_dir("pare-rs-cov-summary");
+    let cov = root.join("cov.json");
+    fs::write(
+        &cov,
+        r#"{
+  "data": [{
+    "files": [
+      {
+        "filename": "src/ok.rs",
+        "summary": {
+          "lines": { "count": 2, "covered": 2 },
+          "regions": { "count": 2, "covered": 2 },
+          "branches": { "count": 2, "covered": 2 }
+        },
+        "segments": [[1, 1, 5, true, true], [1, 10, 2, true, false], [2, 1, 1, true, false]]
+      },
+      {
+        "filename": "src/miss.rs",
+        "summary": {
+          "lines": { "count": 2, "covered": 1 },
+          "regions": { "count": 2, "covered": 1 },
+          "branches": { "count": 2, "covered": 1 }
+        },
+        "segments": [[1, 1, 1, true, true], [2, 1, 0, true, false]]
+      }
+    ]
+  }]
+}"#,
+    )
+    .unwrap();
+
+    let mut off_cfg = Config::default();
+    off_cfg.rules.coverage.project_floor = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.coverage.file_floor = pare_rs::config::RuleLevel::Off;
+    assert!(check_coverage(&cov, &off_cfg, &root).unwrap().is_empty());
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_cli(
+        [
+            "check".to_string(),
+            "--coverage".to_string(),
+            cov.to_string_lossy().to_string(),
+            root.to_string_lossy().to_string(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 1);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Coverage summary:"));
+    assert!(text.contains("uncovered lines: 2"));
+    assert!(text.contains("TOTAL: lines 3/4"));
+
+    let mut out_json = Vec::new();
+    let mut err_json = Vec::new();
+    let _ = run_cli(
+        [
+            "check".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+            "--coverage".to_string(),
+            cov.to_string_lossy().to_string(),
+            root.to_string_lossy().to_string(),
+        ],
+        &mut out_json,
+        &mut err_json,
+    );
+    let val: serde_json::Value = serde_json::from_slice(&out_json).unwrap();
+    assert_eq!(val["coverage_summary"]["lines_covered"], 3);
+    assert_eq!(val["coverage_summary"]["branches_covered"], 3);
+
+    // 100% project & file branch coverage passes cleanly
+    let cov_ok = root.join("cov_ok.json");
+    fs::write(
+        &cov_ok,
+        r#"{"data":[{"files":[{"filename":"src/ok.rs","summary":{"lines":{"count":2,"covered":2},"regions":{"count":2,"covered":2},"branches":{"count":2,"covered":2}}}]}]}"#,
+    )
+    .unwrap();
+    assert!(check_coverage(&cov_ok, &Config::default(), &root)
+        .unwrap()
+        .is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn coverage_nested_cfg_invalid_ops_and_malformed_segments() {
+    let mut env = TargetEnv::default();
+    env.values
+        .insert("OS".to_string(), EnvValue::Str("linux".to_string()));
+    env.values.insert("VER".to_string(), EnvValue::Int(10));
+    env.values.insert("FLAG".to_string(), EnvValue::Bool(true));
+    env.values
+        .insert("windows".to_string(), EnvValue::Bool(false));
+    env.values.insert("unix".to_string(), EnvValue::Bool(true));
+
+    assert_eq!(eval_cfg_predicate("all(windows, unix)", &env), Some(false));
+    assert_eq!(
+        eval_cfg_predicate("all(not(windows), unix)", &env),
+        Some(true)
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("OS > 'a'", &env),
+        None
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("VER == 'abc'", &env),
+        None
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("FLAG > true", &env),
+        None
+    );
+    assert_eq!(
+        pare_rs::rules::coverage::eval_guard_expr("FLAG == notabool", &env),
+        None
+    );
+    assert!(pare_rs::rules::coverage::glob_matches("src/**", "src/a"));
+
+    let root = temp_dir("pare-rs-cov-segs");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/rel.rs"), "pub fn f() {}\n").unwrap();
+    let cov = root.join("cov.json");
+    fs::write(
+        &cov,
+        r#"{
+  "data": [{
+    "files": [{
+      "filename": "src/rel.rs",
+      "summary": {
+        "lines": { "count": 0, "covered": 0 },
+        "regions": { "count": 0, "covered": 0 },
+        "branches": { "count": 0, "covered": 0 }
+      },
+      "segments": [
+        "not_an_array",
+        [1, 2],
+        ["bad_line", 1, 1, true],
+        [1, 1, 0, false]
+      ]
+    }]
+  }]
+}"#,
+    )
+    .unwrap();
+    assert!(pare_rs::rules::coverage::glob_matches("src/a*", "src/a"));
+    assert!(!pare_rs::rules::coverage::glob_matches("src/ab", "src/a"));
+    assert!(!pare_rs::rules::coverage::glob_matches("a", "ab"));
+    let multi_src =
+        "#[cfg(not(unix))]\nconst Y: i32 =\n    1;\n#[cfg(not(unix))]\nconst Z: i32 = 1\n";
+    let multi_masked = pare_rs::rules::coverage::masked_lines_for_source(multi_src, &env);
+    assert!(multi_masked.contains(&2));
+    assert!(multi_masked.contains(&3));
+    assert_eq!(eval_cfg_predicate("all(unix,)", &env), Some(true));
+    assert_eq!(
+        eval_cfg_predicate("all(any(unix, windows), unix)", &env),
+        Some(true)
+    );
+    assert!(check_coverage(&root.join("missing.json"), &Config::default(), &root).is_err());
+    assert!(check_coverage(&cov, &Config::default(), &root)
+        .unwrap()
+        .is_empty());
+    let _ = fs::remove_dir_all(&root);
+}

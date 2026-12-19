@@ -48,7 +48,36 @@ pub struct Diagnostic {
     pub hint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCoverageSummary {
+    pub file: String,
+    pub lines_covered: usize,
+    pub lines_total: usize,
+    pub line_percent: f64,
+    pub regions_covered: usize,
+    pub regions_total: usize,
+    pub region_percent: f64,
+    pub branches_covered: usize,
+    pub branches_total: usize,
+    pub branch_percent: f64,
+    pub uncovered_lines: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoverageSummary {
+    pub files: Vec<FileCoverageSummary>,
+    pub lines_covered: usize,
+    pub lines_total: usize,
+    pub line_percent: f64,
+    pub regions_covered: usize,
+    pub regions_total: usize,
+    pub region_percent: f64,
+    pub branches_covered: usize,
+    pub branches_total: usize,
+    pub branch_percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub schema_version: String,
     pub tool: String,
@@ -56,6 +85,8 @@ pub struct Report {
     pub spec_ref: String,
     pub summary: Summary,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_summary: Option<CoverageSummary>,
 }
 
 impl Report {
@@ -93,6 +124,7 @@ impl Report {
             spec_ref: SPEC_REF.to_string(),
             summary,
             diagnostics,
+            coverage_summary: None,
         }
     }
 }

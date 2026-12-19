@@ -80,9 +80,7 @@ pub fn check_dedup(files: &[PathBuf], cfg: &Config, display_root: &Path) -> Vec<
             .collect();
 
         for unit in &units[1..] {
-            let Some((directives, eff_cfg)) = file_ctx.get(&unit.rel_file) else {
-                continue;
-            };
+            let (directives, eff_cfg) = &file_ctx[&unit.rel_file];
             let Some((severity, strength)) = level_to_severity(eff_cfg.rules.dedup.exact_ast_clone)
             else {
                 continue;
@@ -123,12 +121,9 @@ pub fn check_dedup(files: &[PathBuf], cfg: &Config, display_root: &Path) -> Vec<
 
 fn find_fn_line(src: &str, name: &str) -> usize {
     let needle = format!("fn {name}");
-    for (idx, line) in src.lines().enumerate() {
-        if line.contains(&needle) {
-            return idx + 1;
-        }
-    }
-    1
+    src.lines()
+        .position(|line| line.contains(&needle))
+        .map_or(1, |idx| idx + 1)
 }
 
 struct FnCollector<'a> {

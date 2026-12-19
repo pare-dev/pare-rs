@@ -179,9 +179,13 @@ impl<'ast> Visit<'ast> for HygieneVisitor<'_> {
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
-        let Some(ident) = node.path.segments.last().map(|s| s.ident.to_string()) else {
-            return;
-        };
+        let ident = node
+            .path
+            .segments
+            .last()
+            .expect("syn macro path has segment")
+            .ident
+            .to_string();
 
         match ident.as_str() {
             "assert" | "debug_assert" => {
@@ -234,12 +238,9 @@ impl<'ast> Visit<'ast> for HygieneVisitor<'_> {
 }
 
 fn find_line_containing(src: &str, needle: &str) -> usize {
-    for (idx, line) in src.lines().enumerate() {
-        if line.contains(needle) {
-            return idx + 1;
-        }
-    }
-    1
+    src.lines()
+        .position(|line| line.contains(needle))
+        .map_or(1, |idx| idx + 1)
 }
 
 fn is_test_fn(attrs: &[Attribute]) -> bool {
@@ -312,37 +313,47 @@ fn block_has_live_assertion(block: &syn::Block, extra_calls: &[String]) -> bool 
         }
 
         fn visit_macro(&mut self, node: &'ast Macro) {
-            if let Some(ident) = node.path.segments.last().map(|s| s.ident.to_string()) {
-                if matches!(
-                    ident.as_str(),
-                    "assert"
-                        | "assert_eq"
-                        | "assert_ne"
-                        | "debug_assert"
-                        | "debug_assert_eq"
-                        | "debug_assert_ne"
-                        | "assert_matches"
-                        | "panic"
-                        | "unreachable"
-                ) {
-                    self.found = true;
-                    return;
-                }
+            let ident = node
+                .path
+                .segments
+                .last()
+                .expect("syn macro path has segment")
+                .ident
+                .to_string();
+            if matches!(
+                ident.as_str(),
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+                    | "assert_matches"
+                    | "panic"
+                    | "unreachable"
+            ) {
+                self.found = true;
+                return;
             }
             visit::visit_macro(self, node);
         }
 
         fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
             if let Expr::Path(p) = &*node.func {
-                if let Some(ident) = p.path.segments.last().map(|s| s.ident.to_string()) {
-                    if ident.starts_with("assert_")
-                        || ident.starts_with("verify_")
-                        || ident.starts_with("check_")
-                        || self.extra_calls.iter().any(|c| c == &ident)
-                    {
-                        self.found = true;
-                        return;
-                    }
+                let ident = p
+                    .path
+                    .segments
+                    .last()
+                    .expect("syn path has segment")
+                    .ident
+                    .to_string();
+                if ident.starts_with("assert_")
+                    || ident.starts_with("verify_")
+                    || ident.starts_with("check_")
+                    || self.extra_calls.iter().any(|c| c == &ident)
+                {
+                    self.found = true;
+                    return;
                 }
             }
             visit::visit_expr_call(self, node);

@@ -168,3 +168,169 @@ pub fn documented() {}
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn dedup_impl_warn_and_hygiene_extra_branches() {
+    let root = temp_dir("pare-rs-dedup-hygiene-extra");
+    let f = root.join("extra.rs");
+    fs::write(
+        &f,
+        r#"
+#![allow(clippy::all)]
+#[allow(clippy::all)]
+pub mod m {}
+
+struct S;
+impl S {
+    fn m1(&self, x: i32) -> i32 {
+        fn inner() {}
+        let a = x + 1;
+        let b = a.abs();
+        let c = if b > 0 { "pos" } else { "neg" };
+        let _ = c.len();
+        let d = true;
+        let _ = 1.5;
+        if d { return b; }
+        inner();
+        println!("done");
+        0
+    }
+    fn m2(&self, x: i32) -> i32 {
+        fn inner() {}
+        let p = x + 1;
+        let q = p.abs();
+        let r = if q > 0 { "pos" } else { "neg" };
+        let _ = r.len();
+        let s = true;
+        let _ = 1.5;
+        if s { return q; }
+        inner();
+        println!("done");
+        0
+    }
+}
+
+#[test]
+fn extra_hygiene_cases() {
+    assert!(false);
+    assert_eq!(1, 1);
+    debug_assert_eq!(1, 1);
+    if false {
+        panic!("dead");
+    } else {
+        my_custom_assert();
+    }
+}
+fn my_custom_assert() {}
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.rules.dedup.exact_ast_clone = pare_rs::config::RuleLevel::Warn;
+    cfg.rules
+        .hygiene
+        .extra_assert_calls
+        .push("my_custom_assert".to_string());
+
+    let dedup = check_dedup(std::slice::from_ref(&f), &cfg, &root);
+    assert_eq!(dedup.len(), 1);
+    assert_eq!(dedup[0].severity, Severity::Warning);
+
+    let hyg = check_hygiene(std::slice::from_ref(&f), &cfg, &root);
+    assert!(hyg.iter().any(|d| d.rule_id == "hygiene/ad-hoc-bypass"));
+    assert!(hyg
+        .iter()
+        .any(|d| d.rule_id == "hygiene/tautological-check"));
+    assert!(!hyg
+        .iter()
+        .any(|d| d.rule_id == "hygiene/assertionless-test"));
+
+    let bad_rs = root.join("bad.rs");
+    fs::write(&bad_rs, "fn broken( { {").unwrap();
+    let mut off_cfg = Config::default();
+    off_cfg.rules.dedup.exact_ast_clone = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.assertionless_test = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.tautological_check = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.ad_hoc_bypass = pare_rs::config::RuleLevel::Off;
+    assert!(check_dedup(std::slice::from_ref(&bad_rs), &off_cfg, &root).is_empty());
+    assert!(check_hygiene(std::slice::from_ref(&bad_rs), &off_cfg, &root).is_empty());
+    assert!(check_dedup(&[root.join("nonexistent.rs")], &off_cfg, &root).is_empty());
+    assert!(check_hygiene(&[root.join("nonexistent.rs")], &off_cfg, &root).is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dedup_off_and_uninit_local_and_hygiene_edge_cases() {
+    let root = temp_dir("pare-rs-dedup-hyg-edges");
+    let f = root.join("e.rs");
+    fs::write(
+        &f,
+        r#"
+pub fn uninit_a() -> i32 {
+    let x;
+    x = 1;
+    let a = x + 1;
+    let b = a + 2;
+    let c = b + 3;
+    let d = c + 4;
+    let e = d + 5;
+    e
+}
+pub fn uninit_b() -> i32 {
+    let y;
+    y = 1;
+    let p = y + 1;
+    let q = p + 2;
+    let r = q + 3;
+    let s = r + 4;
+    let t = s + 5;
+    t
+}
+
+#[test]
+fn non_cmp_and_plain_call_test() {
+    let a = true;
+    let b = true;
+    let n = 2;
+    assert!(1 == n);
+    assert!();
+    assert!(@@@);
+    assert_eq!(a);
+    assert_eq!(@@@);
+    assert!(a && b);
+    assert_eq!(a, b);
+    println!("ok");
+    if a {
+        assert_ok();
+        verify_ok();
+        check_ok();
+    }
+    if false {
+        let _ = 1;
+    }
+    plain_helper();
+    let f = plain_helper;
+    (f)();
+}
+#[allow]
+#[allow(dead_code)]
+fn plain_helper() {}
+fn assert_ok() {}
+fn verify_ok() {}
+fn check_ok() {}
+"#,
+    )
+    .unwrap();
+
+    let mut off_cfg = Config::default();
+    off_cfg.rules.dedup.exact_ast_clone = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.assertionless_test = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.tautological_check = pare_rs::config::RuleLevel::Off;
+    off_cfg.rules.hygiene.ad_hoc_bypass = pare_rs::config::RuleLevel::Off;
+    assert!(check_dedup(std::slice::from_ref(&f), &off_cfg, &root).is_empty());
+    assert!(check_hygiene(std::slice::from_ref(&f), &off_cfg, &root).is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}

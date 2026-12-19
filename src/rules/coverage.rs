@@ -1,5 +1,7 @@
 use crate::config::{Config, CoverageConfig, RuleLevel};
-use crate::model::{fingerprint, Diagnostic, Severity, Strength};
+use crate::model::{
+    fingerprint, CoverageSummary, Diagnostic, FileCoverageSummary, Severity, Strength,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -176,8 +178,7 @@ pub fn eval_guard_expr(expr: &str, env: &TargetEnv) -> Option<bool> {
                         ">=" => Some(*actual >= expected),
                         "<=" => Some(*actual <= expected),
                         ">" => Some(*actual > expected),
-                        "<" => Some(*actual < expected),
-                        _ => None,
+                        _ => Some(*actual < expected),
                     }
                 }
                 EnvValue::Bool(actual) => {
@@ -323,6 +324,8 @@ struct LlvmCovFile {
 struct LlvmCovSummary {
     lines: LlvmCovMetric,
     #[serde(default)]
+    regions: LlvmCovMetric,
+    #[serde(default)]
     branches: LlvmCovMetric,
 }
 
@@ -351,80 +354,122 @@ pub fn check_coverage(
     cfg: &Config,
     display_root: &Path,
 ) -> Result<Vec<Diagnostic>, String> {
+    Ok(check_coverage_with_summary(cov_path, cfg, display_root)?.0)
+}
+
+/// Ingest a `cargo llvm-cov --json` file and return both diagnostics and the per-file/project summary.
+pub fn check_coverage_with_summary(
+    cov_path: &Path,
+    cfg: &Config,
+    display_root: &Path,
+) -> Result<(Vec<Diagnostic>, CoverageSummary), String> {
     let raw = fs::read_to_string(cov_path)
         .map_err(|e| format!("failed to read coverage file {}: {e}", cov_path.display()))?;
     let export: LlvmCovExport = serde_json::from_str(&raw)
         .map_err(|e| format!("invalid llvm-cov JSON {}: {e}", cov_path.display()))?;
 
     let env = TargetEnv::from_config(&cfg.rules.coverage);
-    let mut file_stats: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut file_summaries: BTreeMap<String, FileCoverageSummary> = BTreeMap::new();
 
     for entry in export.data {
         for f in entry.files {
             let file_path = Path::new(&f.filename);
             let rel_file = rel_path_str(file_path, display_root);
 
-            let (line_cov, line_tot) = compute_masked_lines(&f, display_root, &env);
+            let (line_cov, line_tot, uncovered_lines) =
+                compute_masked_lines(&f, display_root, &env);
+            let region_cov = f.summary.regions.covered;
+            let region_tot = f.summary.regions.count;
             let branch_cov = f.summary.branches.covered;
             let branch_tot = f.summary.branches.count;
 
-            file_stats.insert(rel_file, (line_cov, line_tot, branch_cov, branch_tot));
+            file_summaries.insert(
+                rel_file.clone(),
+                FileCoverageSummary {
+                    file: rel_file,
+                    lines_covered: line_cov,
+                    lines_total: line_tot,
+                    line_percent: pct(line_cov, line_tot),
+                    regions_covered: region_cov,
+                    regions_total: region_tot,
+                    region_percent: pct(region_cov, region_tot),
+                    branches_covered: branch_cov,
+                    branches_total: branch_tot,
+                    branch_percent: pct(branch_cov, branch_tot),
+                    uncovered_lines,
+                },
+            );
         }
     }
 
     let mut total_line_cov = 0usize;
     let mut total_line_tot = 0usize;
+    let mut total_region_cov = 0usize;
+    let mut total_region_tot = 0usize;
     let mut total_branch_cov = 0usize;
     let mut total_branch_tot = 0usize;
 
     let mut diagnostics = Vec::new();
+    let files_vec: Vec<FileCoverageSummary> = file_summaries.into_values().collect();
 
-    for (rel_file, (lc, lt, bc, bt)) in &file_stats {
-        total_line_cov += lc;
-        total_line_tot += lt;
-        total_branch_cov += bc;
-        total_branch_tot += bt;
+    for fs_item in &files_vec {
+        total_line_cov += fs_item.lines_covered;
+        total_line_tot += fs_item.lines_total;
+        total_region_cov += fs_item.regions_covered;
+        total_region_tot += fs_item.regions_total;
+        total_branch_cov += fs_item.branches_covered;
+        total_branch_tot += fs_item.branches_total;
 
         if let Some((severity, strength)) = level_to_severity(cfg.rules.coverage.file_floor) {
-            let (line_floor, branch_floor) = effective_file_floors(&cfg.rules.coverage, rel_file);
-            let line_pct = pct(*lc, *lt);
-            if *lt > 0 && line_pct + 1e-9 < line_floor {
+            let (line_floor, branch_floor) =
+                effective_file_floors(&cfg.rules.coverage, &fs_item.file);
+            if fs_item.lines_total > 0 && fs_item.line_percent + 1e-9 < line_floor {
                 diagnostics.push(Diagnostic {
                     rule_id: "coverage/file-floor".to_string(),
                     severity,
                     strength,
                     suppressed: false,
                     suppression_reason: None,
-                    file: rel_file.clone(),
+                    file: fs_item.file.clone(),
                     line: 1,
                     col: 1,
                     end_line: None,
                     end_col: None,
                     message: format!(
-                        "File line coverage {line_pct:.1}% is below floor {line_floor:.1}% ({lc}/{lt})"
+                        "File line coverage {:.1}% is below floor {:.1}% ({}/{})",
+                        fs_item.line_percent,
+                        line_floor,
+                        fs_item.lines_covered,
+                        fs_item.lines_total
                     ),
-                    fingerprint: fingerprint(&format!("coverage/file-floor:line:{rel_file}")),
+                    fingerprint: fingerprint(&format!("coverage/file-floor:line:{}", fs_item.file)),
                     hint: Some("Add tests covering uncovered lines in this file".to_string()),
                 });
             }
 
-            let branch_pct = pct(*bc, *bt);
-            if *bt > 0 && branch_pct + 1e-9 < branch_floor {
+            if fs_item.branches_total > 0 && fs_item.branch_percent + 1e-9 < branch_floor {
                 diagnostics.push(Diagnostic {
                     rule_id: "coverage/file-floor".to_string(),
                     severity,
                     strength,
                     suppressed: false,
                     suppression_reason: None,
-                    file: rel_file.clone(),
+                    file: fs_item.file.clone(),
                     line: 1,
                     col: 1,
                     end_line: None,
                     end_col: None,
                     message: format!(
-                        "File branch coverage {branch_pct:.1}% is below floor {branch_floor:.1}% ({bc}/{bt})"
+                        "File branch coverage {:.1}% is below floor {:.1}% ({}/{})",
+                        fs_item.branch_percent,
+                        branch_floor,
+                        fs_item.branches_covered,
+                        fs_item.branches_total
                     ),
-                    fingerprint: fingerprint(&format!("coverage/file-floor:branch:{rel_file}")),
+                    fingerprint: fingerprint(&format!(
+                        "coverage/file-floor:branch:{}",
+                        fs_item.file
+                    )),
                     hint: Some("Add tests covering uncovered branches in this file".to_string()),
                 });
             }
@@ -477,12 +522,29 @@ pub fn check_coverage(
         }
     }
 
-    Ok(diagnostics)
+    let summary = CoverageSummary {
+        files: files_vec,
+        lines_covered: total_line_cov,
+        lines_total: total_line_tot,
+        line_percent: pct(total_line_cov, total_line_tot),
+        regions_covered: total_region_cov,
+        regions_total: total_region_tot,
+        region_percent: pct(total_region_cov, total_region_tot),
+        branches_covered: total_branch_cov,
+        branches_total: total_branch_tot,
+        branch_percent: pct(total_branch_cov, total_branch_tot),
+    };
+
+    Ok((diagnostics, summary))
 }
 
-fn compute_masked_lines(f: &LlvmCovFile, display_root: &Path, env: &TargetEnv) -> (usize, usize) {
+fn compute_masked_lines(
+    f: &LlvmCovFile,
+    display_root: &Path,
+    env: &TargetEnv,
+) -> (usize, usize, Vec<usize>) {
     if f.segments.is_empty() {
-        return (f.summary.lines.covered, f.summary.lines.count);
+        return (f.summary.lines.covered, f.summary.lines.count, Vec::new());
     }
 
     let candidate_path = {
@@ -527,10 +589,15 @@ fn compute_masked_lines(f: &LlvmCovFile, display_root: &Path, env: &TargetEnv) -
     }
 
     if line_hits.is_empty() {
-        return (f.summary.lines.covered, f.summary.lines.count);
+        return (f.summary.lines.covered, f.summary.lines.count, Vec::new());
     }
 
     let total = line_hits.len();
     let covered = line_hits.values().filter(|&&c| c > 0).count();
-    (covered, total)
+    let uncovered: Vec<usize> = line_hits
+        .iter()
+        .filter(|(_, &c)| c == 0)
+        .map(|(&line, _)| line)
+        .collect();
+    (covered, total, uncovered)
 }

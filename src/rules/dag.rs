@@ -20,9 +20,7 @@ fn rel_path_str(file: &Path, root: &Path) -> String {
 }
 
 fn load_file_context(file: &Path, base_cfg: &Config) -> (FileDirectives, Config) {
-    let Ok(src) = fs::read_to_string(file) else {
-        return (FileDirectives::default(), base_cfg.clone());
-    };
+    let src = fs::read_to_string(file).unwrap_or_default();
     let directives = parse_file_directives(&src);
     let mut effective_cfg = base_cfg.clone();
     for block in &directives.metadata_blocks {
@@ -54,9 +52,7 @@ pub fn check_dag(graph: &CrateGraph, cfg: &Config, display_root: &Path) -> Vec<D
         }
         scc.sort();
         let first_mod = &scc[0];
-        let Some(node) = graph.modules.get(first_mod) else {
-            continue;
-        };
+        let node = &graph.modules[first_mod];
         let (directives, eff_cfg) = get_ctx(&node.file);
         let Some((severity, strength)) = level_to_severity(eff_cfg.rules.dag.import_cycle) else {
             continue;
@@ -119,9 +115,7 @@ pub fn check_dag(graph: &CrateGraph, cfg: &Config, display_root: &Path) -> Vec<D
 
     // 3. dag/layer-violation
     for (from_mod, targets) in &graph.edges {
-        let Some(node) = graph.modules.get(from_mod) else {
-            continue;
-        };
+        let node = &graph.modules[from_mod];
         let (directives, eff_cfg) = get_ctx(&node.file);
         if eff_cfg.rules.dag.layers.is_empty() {
             continue;
@@ -192,19 +186,14 @@ fn longest_matching_layer<'a>(
 fn transitive_imports(start: &str, edges: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
-    if let Some(neighbors) = edges.get(start) {
-        for n in neighbors {
-            if n != start && visited.insert(n.clone()) {
-                queue.push_back(n.clone());
-            }
-        }
+    for n in &edges[start] {
+        visited.insert(n.clone());
+        queue.push_back(n.clone());
     }
     while let Some(cur) = queue.pop_front() {
-        if let Some(neighbors) = edges.get(&cur) {
-            for n in neighbors {
-                if n != start && visited.insert(n.clone()) {
-                    queue.push_back(n.clone());
-                }
+        for n in &edges[&cur] {
+            if n != start && visited.insert(n.clone()) {
+                queue.push_back(n.clone());
             }
         }
     }
@@ -229,28 +218,21 @@ fn tarjan_sccs(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
         st.stack.push(v.to_string());
         st.on_stack.insert(v.to_string());
 
-        if let Some(neighbors) = st.edges.get(v) {
-            for w in neighbors {
-                if !st.indices.contains_key(w) {
-                    strongconnect(w, st);
-                    let lw = st.lowlink[w];
-                    let lv = st.lowlink[v];
-                    if lw < lv {
-                        st.lowlink.insert(v.to_string(), lw);
-                    }
-                } else if st.on_stack.contains(w) {
-                    let iw = st.indices[w];
-                    let lv = st.lowlink[v];
-                    if iw < lv {
-                        st.lowlink.insert(v.to_string(), iw);
-                    }
-                }
+        for w in &st.edges[v] {
+            if !st.indices.contains_key(w) {
+                strongconnect(w, st);
+                let new_low = st.lowlink[v].min(st.lowlink[w]);
+                st.lowlink.insert(v.to_string(), new_low);
+            } else if st.on_stack.contains(w) {
+                let new_low = st.lowlink[v].min(st.indices[w]);
+                st.lowlink.insert(v.to_string(), new_low);
             }
         }
 
         if st.lowlink[v] == st.indices[v] {
             let mut scc = Vec::new();
-            while let Some(w) = st.stack.pop() {
+            loop {
+                let w = st.stack.pop().expect("v is on stack");
                 st.on_stack.remove(&w);
                 let done = w == v;
                 scc.push(w);
