@@ -1,3 +1,8 @@
+---
+name: pare-rs
+description: Use pare-rs to navigate module topology, detect duplicate helpers, and enforce structural, coverage, and hygiene invariants in Rust repositories.
+---
+
 <!-- BEGIN MANAGED: SKILL.base.md -->
 # `pare` Structural Hygiene Skill
 

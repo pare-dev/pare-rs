@@ -7,15 +7,15 @@ Deterministic, zero-config structural hygiene for **Rust**—part of the [`pare`
 
 ## Quick Start (Zero Config)
 
-\`\`\`bash
+```bash
 pare-rs check
-\`\`\`
+```
 
 ## Inline Suppressions
 
-\`\`\`text
+```text
 // pare: ignore dedup/similar-signature -- distinct domain operation
-\`\```
+```
 
 - Silencing **without** `-- <reason>` emits a **Strong Warning**.
 - Silencing **with** `-- <reason>` emits a **Weak Warning** with your rationale attached so debt is never silently buried.

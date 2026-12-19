@@ -1,5 +1,5 @@
 spec_repo = "https://github.com/pare-dev/pare-spec"
-spec_ref = "5d229b8"
+spec_ref = "f5bd4ed"
 language = "rust"
 tool_name = "pare-rs"
 capabilities = ["dag", "dedup", "hygiene", "coverage"]
