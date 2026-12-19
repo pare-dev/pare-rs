@@ -52,4 +52,7 @@ fn directives_disable_after_line_and_non_matching_file_ignore() {
     assert_eq!(dirs2.metadata_blocks.len(), 1);
     assert!(dirs2.find_suppression(5, "hygiene/rule").is_none());
     assert!(dirs2.find_suppression(7, "dag/import-cycle").is_none());
+    assert!(parse_file_directives("r#\n1 / 2\n1 /\n/* *\n*/\n")
+        .directives
+        .is_empty());
 }

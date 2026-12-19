@@ -152,8 +152,8 @@ fn collect_module_file(
                 collect_inline_module(file_path, &child_mod_path, &items, modules)?;
             }
             None => {
-                if let Some(child_file) = resolve_child_mod_file(file_path, &child.name) {
-                    collect_module_file(&child_file, &child_mod_path, modules)?;
+                if let Some(cf) = resolve_child_mod_path(file_path, &child) {
+                    collect_module_file(&cf, &child_mod_path, modules)?;
                 }
             }
         }
@@ -192,14 +192,24 @@ fn collect_inline_module(
                 collect_inline_module(file_path, &child_mod_path, &sub_items, modules)?;
             }
             None => {
-                if let Some(child_file) = resolve_child_mod_file(file_path, &child.name) {
-                    collect_module_file(&child_file, &child_mod_path, modules)?;
+                if let Some(cf) = resolve_child_mod_path(file_path, &child) {
+                    collect_module_file(&cf, &child_mod_path, modules)?;
                 }
             }
         }
     }
 
     Ok(())
+}
+
+fn resolve_child_mod_path(parent_file: &Path, child: &ChildMod) -> Option<PathBuf> {
+    match &child.explicit_path {
+        Some(rel) => parent_file
+            .parent()
+            .map(|d| d.join(rel))
+            .filter(|p| p.is_file()),
+        None => resolve_child_mod_file(parent_file, &child.name),
+    }
 }
 
 fn resolve_child_mod_file(parent_file: &Path, mod_name: &str) -> Option<PathBuf> {
@@ -224,7 +234,25 @@ fn resolve_child_mod_file(parent_file: &Path, mod_name: &str) -> Option<PathBuf>
 
 struct ChildMod {
     name: String,
+    explicit_path: Option<String>,
     inline_items: Option<Vec<syn::Item>>,
+}
+
+fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
+    for attr in attrs {
+        if attr.path().is_ident("path") {
+            if let Ok(nv) = attr.meta.require_name_value() {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) = &nv.value
+                {
+                    return Some(s.value());
+                }
+            }
+        }
+    }
+    None
 }
 
 struct ModuleItemCollector {
@@ -240,6 +268,7 @@ impl<'ast> Visit<'ast> for ModuleItemCollector {
         let inline_items = node.content.as_ref().map(|(_, items)| items.clone());
         self.child_mods.push(ChildMod {
             name: node.ident.to_string(),
+            explicit_path: extract_path_attr(&node.attrs),
             inline_items,
         });
         // Do not recurse here; collect_inline_module handles nested items with their own mod path.

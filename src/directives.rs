@@ -109,42 +109,121 @@ pub fn parse_directive_comment(comment_body: &str, line: usize) -> Option<Direct
     })
 }
 
+#[derive(Default)]
+struct LexState {
+    block_depth: usize,
+    raw_hashes: Option<usize>,
+}
+
+/// Extract the real `//` line comment (if any) from `line`, ignoring `//` inside
+/// string literals, raw strings (`r#"..."#`), and nested block comments (`/* /* ... */ */`).
+fn extract_line_comment<'a>(line: &'a str, st: &mut LexState) -> Option<&'a str> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+
+    while i < bytes.len() {
+        if let Some(hashes) = st.raw_hashes {
+            if bytes[i] == b'"'
+                && bytes
+                    .get(i + 1..i + 1 + hashes)
+                    .is_some_and(|s| s.iter().all(|&b| b == b'#'))
+            {
+                st.raw_hashes = None;
+                i += 1 + hashes;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if st.block_depth > 0 {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                st.block_depth += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                st.block_depth -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if in_str {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            return Some(&line[i + 2..]);
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            st.block_depth += 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'r' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == b'#' {
+                j += 1;
+            }
+            if j > i + 1 && bytes.get(j) == Some(&b'"') {
+                st.raw_hashes = Some(j - i - 1);
+                i = j + 1;
+                continue;
+            }
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+        }
+        i += 1;
+    }
+
+    None
+}
+
 pub fn parse_file_directives(source: &str) -> FileDirectives {
     let mut result = FileDirectives::default();
     let mut in_meta_block = false;
     let mut current_meta = Vec::new();
+    let mut lex = LexState::default();
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
-        let trimmed = raw_line.trim();
+        let comment = extract_line_comment(raw_line, &mut lex);
 
         if in_meta_block {
-            if trimmed == "// ///" {
-                result.metadata_blocks.push(current_meta.join("\n"));
-                current_meta.clear();
-                in_meta_block = false;
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("//") {
-                let body = rest.strip_prefix(' ').unwrap_or(rest);
-                current_meta.push(body.to_string());
+            if let Some(c) = comment {
+                if c.trim() == "///" {
+                    result.metadata_blocks.push(current_meta.join("\n"));
+                    current_meta.clear();
+                    in_meta_block = false;
+                } else {
+                    let body = c.strip_prefix(' ').unwrap_or(c);
+                    current_meta.push(body.to_string());
+                }
             } else {
-                // Unterminated block on non-comment line; reset cleanly.
                 current_meta.clear();
                 in_meta_block = false;
             }
             continue;
         }
 
-        if trimmed == "// /// pare" {
-            in_meta_block = true;
-            current_meta.clear();
-            continue;
-        }
-
-        if let Some(pos) = raw_line.find("//") {
-            let comment = &raw_line[pos + 2..];
-            if let Some(dir) = parse_directive_comment(comment, line_no) {
+        if let Some(c) = comment {
+            if c.trim() == "/// pare" {
+                in_meta_block = true;
+                current_meta.clear();
+            } else if let Some(dir) = parse_directive_comment(c, line_no) {
                 result.directives.push(dir);
             }
         }
