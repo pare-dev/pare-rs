@@ -231,12 +231,13 @@ fn binary_entrypoint_version() {
     let stdout = String::from_utf8(out.stdout).expect("utf8");
     assert!(stdout.starts_with("pare-rs "));
 
-    // Unset HOME -> default_skill_dest returns error (exit 2)
+    // Unset HOME and USERPROFILE -> default_skill_dest returns error (exit 2) on all OSes
     let no_home = std::process::Command::new(bin)
         .env_remove("HOME")
+        .env_remove("USERPROFILE")
         .args(["skill", "install", "--dry-run"])
         .output()
-        .expect("run bin without HOME");
+        .expect("run bin without HOME/USERPROFILE");
     assert_eq!(no_home.status.code(), Some(2));
 
     // Read-only directory -> fs::write temp file fails cleanly
@@ -260,6 +261,15 @@ fn cli_help_unknown_and_flag_errors() {
         assert!(String::from_utf8(out).unwrap().contains("Usage:"));
     }
 
+    let blocker_root = temp_dir("pare-rs-blocker");
+    let blocker_file = blocker_root.join("file_not_dir");
+    fs::write(&blocker_file, "x").expect("write blocker file");
+    let impossible_dest = blocker_file
+        .join("impossible")
+        .join("SKILL.md")
+        .to_string_lossy()
+        .to_string();
+
     let error_cases: Vec<Vec<&str>> = vec![
         vec!["bogus"],
         vec!["check", "--format"],
@@ -275,12 +285,7 @@ fn cli_help_unknown_and_flag_errors() {
         vec!["skill", "remove"],
         vec!["skill", "install", "--dest"],
         vec!["skill", "install", "--unknown"],
-        vec![
-            "skill",
-            "install",
-            "--dest",
-            "/dev/null/impossible/SKILL.md",
-        ],
+        vec!["skill", "install", "--dest", &impossible_dest],
     ];
 
     for case in error_cases {
@@ -290,6 +295,8 @@ fn cli_help_unknown_and_flag_errors() {
         assert_eq!(run_cli(args, &mut out, &mut err), 2);
         assert!(!err.is_empty());
     }
+
+    let _ = fs::remove_dir_all(&blocker_root);
 }
 
 #[test]
